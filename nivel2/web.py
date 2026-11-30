@@ -46,8 +46,8 @@ def index(): return render_template('nivel2.html')
 def matrix():
     with connect() as c,c.cursor() as q:
         q.execute("SELECT * FROM n2_values ORDER BY CASE code WHEN 'experiencial' THEN 1 WHEN 'hedonismo' THEN 2 WHEN 'creativo' THEN 3 WHEN 'responsabilidad' THEN 4 ELSE 5 END"); values=q.fetchall()
-        q.execute('SELECT * FROM n2_units ORDER BY id'); units=q.fetchall()
-        q.execute('SELECT * FROM n2_components ORDER BY id'); components=q.fetchall()
+        q.execute('SELECT * FROM n2_units WHERE deleted_at IS NULL ORDER BY id'); units=q.fetchall()
+        q.execute('SELECT c.* FROM n2_components c JOIN n2_units u ON u.id=c.unit_id WHERE u.deleted_at IS NULL ORDER BY c.id'); components=q.fetchall()
     for unit in units: unit['components']=[x for x in components if x['unit_id']==unit['id']]
     return jsonify(values=values,units=units)
 
@@ -77,10 +77,12 @@ def save_unit():
         if any(x['cost'] is None for x in components) or sum(x['cost'] for x in components)!=cost:
             raise ValueError('Los componentes deben sumar la UGE fija; usa variable/desconocido si faltan importes')
     with connect() as c,c.cursor() as q:
+        q.execute('SELECT pg_advisory_xact_lock(26251103)')
         q.execute('SELECT * FROM n2_values WHERE code=%s',(data.get('value_code'),)); value=q.fetchone()
         if not value: raise ValueError('Valor personal inválido')
         if not value['experiential'] and (satisfaction is not None or hours is not None): raise ValueError('Esta categoría no registra satisfacción ni tiempo')
         q.execute('SELECT * FROM n2_units WHERE id=%s FOR UPDATE',(uid,)); old=q.fetchone()
+        if old and old['deleted_at'] is not None: return jsonify(error='Esta unidad fue eliminada de la matriz'),409
         if old and old['version']!=data.get('version'): return jsonify(error='La unidad cambió; vuelve a cargarla'),409
         if old and old['value_code']!=data['value_code']: raise ValueError('La categoría de una unidad es permanente; crea otra unidad')
         q.execute('''INSERT INTO n2_units(id,value_code,name,cost_kind,standard_cost,satisfaction,hours,time_note) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
@@ -89,6 +91,35 @@ def save_unit():
         q.execute('DELETE FROM n2_components WHERE unit_id=%s',(uid,))
         for x in components: q.execute('INSERT INTO n2_components(unit_id,name,cost) VALUES (%s,%s,%s)',(uid,str(x['name'])[:250],x['cost']))
     return jsonify(id=uid)
+
+
+@bp.post('/api/units/<uid>/delete')
+def delete_unit(uid):
+    data=request.get_json()
+    with connect() as c,c.cursor() as q:
+        # Serialize with confirmations, edits and the import's write phase.
+        q.execute('SELECT pg_advisory_xact_lock(26251103)')
+        q.execute('SELECT * FROM n2_units WHERE id=%s FOR UPDATE',(uid,))
+        unit=q.fetchone()
+        if not unit: return jsonify(error='Unidad inexistente'),404
+        if unit['deleted_at'] is not None: return jsonify(status='deleted')
+        if unit['version']!=data.get('version'):
+            return jsonify(error='La unidad cambió; recarga la matriz antes de eliminarla'),409
+        q.execute('UPDATE n2_units SET deleted_at=now(),version=version+1 WHERE id=%s',(uid,))
+        q.execute('DELETE FROM n2_rules WHERE unit_id=%s',(uid,))
+        # Confirmed/review history remains intact. Only unconfirmed suggestions reset.
+        q.execute("""UPDATE n2_transactions SET status='pending',confidence=0,
+          reason='La unidad propuesta fue eliminada; selecciona otra actividad',version=version+1
+          WHERE status='proposed' AND id IN (SELECT transaction_id FROM n2_allocations WHERE unit_id=%s)
+          RETURNING id""",(uid,))
+        pending=[row['id'] for row in q.fetchall()]
+        if pending:
+            q.execute('DELETE FROM n2_allocations WHERE transaction_id=ANY(%s)',(pending,))
+        q.execute("""INSERT INTO n2_corrections(action,before_data,after_data)
+          VALUES ('unit_deleted',%s,%s)""",
+          (Json({'unit_id':uid,'name':unit['name'],'value_code':unit['value_code'],'version':unit['version']}),
+           Json({'removed_from_matrix':True,'reset_proposals':pending})))
+    return jsonify(status='deleted',reset_proposals=len(pending))
 
 def period():
     start=date.fromisoformat(request.args.get('start',date.today().replace(day=1).isoformat()))
@@ -105,18 +136,19 @@ def transactions():
         q.execute('SELECT t.* FROM n2_transactions t WHERE occurred_on BETWEEN %s AND %s'+clause+' ORDER BY occurred_on DESC,id DESC LIMIT 100 OFFSET %s',(start,end,(page-1)*100)); rows=q.fetchall()
         for t in rows:
             t.pop('raw');t['occurred_on']=t['occurred_on'].isoformat()
-            q.execute('SELECT a.*,u.name,u.value_code FROM n2_allocations a JOIN n2_units u ON u.id=a.unit_id WHERE transaction_id=%s',(t['id'],));t['allocations']=q.fetchall()
+            q.execute('SELECT a.*,u.name,u.value_code,(u.deleted_at IS NOT NULL) AS unit_deleted FROM n2_allocations a JOIN n2_units u ON u.id=a.unit_id WHERE transaction_id=%s',(t['id'],));t['allocations']=q.fetchall()
     return jsonify(items=rows,total=count,page=page)
 
 @bp.post('/api/transactions/<int:tid>/confirm')
 def confirm(tid):
     data=request.get_json(); rows=data.get('allocations',[])
     with connect() as c,c.cursor() as q:
+        q.execute('SELECT pg_advisory_xact_lock(26251103)')
         q.execute('SELECT * FROM n2_transactions WHERE id=%s FOR UPDATE',(tid,)); tx=q.fetchone()
         if not tx: return jsonify(error='Movimiento inexistente'),404
         if data.get('version')!=tx['version']: return jsonify(error='El movimiento cambió; vuelve a cargarlo'),409
         if tx['deleted'] or not tx['eligible']: raise ValueError('Este movimiento no es un gasto elegible')
-        q.execute('SELECT id FROM n2_units'); ids={r['id'] for r in q.fetchall()}
+        q.execute('SELECT id FROM n2_units WHERE deleted_at IS NULL'); ids={r['id'] for r in q.fetchall()}
         exclude=data.get('exclude') is True
         if not exclude: validate_allocations(rows,tx['amount'],ids)
         else: rows=[]
