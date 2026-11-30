@@ -102,7 +102,8 @@ def run_sync(reader=None,force_full=False):
                 if match: txs.append(match)
                 else: deleted.append(row['id'])
             with lock.cursor() as cur:
-                cur.execute('SELECT * FROM n2_units'); units=cur.fetchall()
+                cur.execute('SELECT pg_advisory_xact_lock(26251103)')
+                cur.execute('SELECT * FROM n2_units WHERE deleted_at IS NULL'); units=cur.fetchall()
                 for tx in txs: save_transaction(cur,instance,tx,units)
                 for tid in deleted:
                     cur.execute("UPDATE n2_transactions SET deleted=true,status='review',reason='Original eliminado en Firefly; historial conservado',version=version+1 WHERE id=%s",(tid,))
