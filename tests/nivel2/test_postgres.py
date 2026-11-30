@@ -86,3 +86,40 @@ def test_deposit_not_allocated_and_moved_date_not_deleted():
     run_sync(r,True)
     t=query('SELECT * FROM n2_transactions')[0]
     assert not t['deleted'] and t['occurred_on']==date(2025,1,1)
+
+def test_delete_unit_disappears_and_seed_does_not_restore(monkeypatch):
+    c=client(monkeypatch)
+    unit=next(u for u in c.get('/nivel2/api/matrix',headers=AUTH).json['units'] if u['id']=='E01')
+    assert post(c,'units/E01/delete',{'version':0}).status_code==409
+    assert post(c,'units/E01/delete',{'version':unit['version']}).status_code==200
+    migrate()
+    assert 'E01' not in {u['id'] for u in c.get('/nivel2/api/matrix',headers=AUTH).json['units']}
+    assert query("SELECT deleted_at FROM n2_units WHERE id='E01'")[0]['deleted_at']
+    assert post(c,'units',unit).status_code==409
+    assert post(c,'units/E01/delete',{'version':unit['version']}).status_code==200
+    assert len(query("SELECT * FROM n2_corrections WHERE action='unit_deleted'"))==1
+
+def test_delete_unit_keeps_confirmed_history_and_stops_proposals(monkeypatch):
+    r=Reader([group()]);run_sync(r,True)
+    c=client(monkeypatch);t=query('SELECT * FROM n2_transactions')[0]
+    assert post(c,'transactions/'+str(t['id'])+'/confirm',{'version':t['version'],'allocations':[{'unit_id':'H02','amount':'30.00','obligation':'discrecional'}]}).status_code==200
+    before=c.get('/nivel2/api/summary?start=2026-01-01&end=2026-01-31',headers=AUTH).json
+    r.groups=[group(),group(jid='12')];run_sync(r,True)
+    proposed=query("SELECT * FROM n2_transactions WHERE journal_id='12'")[0]
+    assert post(c,'units/H02/delete',{'version':1}).status_code==200
+    assert not query("SELECT * FROM n2_rules WHERE unit_id='H02'")
+    assert c.get('/nivel2/api/summary?start=2026-01-01&end=2026-01-31',headers=AUTH).json['items']==before['items']
+    historical=query("SELECT * FROM n2_transactions WHERE journal_id='11'")[0]
+    assert historical['status']=='confirmed'
+    pending=query("SELECT * FROM n2_transactions WHERE journal_id='12'")[0]
+    assert pending['status']=='pending' and pending['version']>proposed['version']
+    assert not query('SELECT * FROM n2_allocations WHERE transaction_id=%s',(pending['id'],))
+    request={'version':proposed['version'],'allocations':[{'unit_id':'H02','amount':'30','obligation':'discrecional'}]}
+    assert post(c,'transactions/'+str(pending['id'])+'/confirm',request).status_code==409
+    request['version']=pending['version']
+    assert post(c,'transactions/'+str(pending['id'])+'/confirm',request).status_code==400
+    r.groups.append(group(jid='13'));run_sync(r,True)
+    assert query("SELECT status FROM n2_transactions WHERE journal_id='13'")[0]['status']=='pending'
+    listing=c.get('/nivel2/api/transactions?start=2026-01-01&end=2026-01-31',headers=AUTH).json
+    original=next(t for t in listing['items'] if t['journal_id']=='11')
+    assert original['allocations'][0]['unit_deleted'] is True
