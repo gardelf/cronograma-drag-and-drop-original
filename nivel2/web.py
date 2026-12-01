@@ -223,14 +223,18 @@ def reset_interpretations():
 @bp.post('/api/interpretations/propose')
 def propose_interpretations():
     from .sync import reinterpret_open
+    data=request.get_json()
+    if not data.get('start') or not data.get('end'): raise ValueError('Selecciona el periodo a interpretar')
+    start=date.fromisoformat(data['start']);end=date.fromisoformat(data['end'])
+    if end<start: raise ValueError('Periodo inválido')
     with connect() as c,c.cursor() as q:
         q.execute('SELECT pg_advisory_xact_lock(26251103)')
         q.execute("SELECT value FROM n2_state WHERE key='monthly_fixed_catalog'")
         if not q.fetchone(): return jsonify(error='Sincronización de gastos fijos pendiente'),409
-        q.execute("INSERT INTO n2_state VALUES ('interpretation_mode','automatic') ON CONFLICT(key) DO UPDATE SET value='automatic'")
+        q.execute("INSERT INTO n2_state VALUES ('interpretation_mode','paused') ON CONFLICT(key) DO UPDATE SET value='paused'")
         q.execute('SELECT * FROM n2_units WHERE deleted_at IS NULL')
-        changed=reinterpret_open(q,q.fetchall())
-    return jsonify(updated=changed)
+        changed=reinterpret_open(q,q.fetchall(),start,end,explicit=True)
+    return jsonify(updated=changed,start=start.isoformat(),end=end.isoformat(),interpretation_paused=True)
 
 def register(app):
     if 'nivel2' in app.blueprints: return
