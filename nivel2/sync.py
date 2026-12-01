@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import requests
 from psycopg2.extras import Json
 from .db import connect, migrate
+from .fixed import catalogue, apply_fixed_exclusions
 from .engine import eligible, money, propose, signature, ENGINE_REVISION
 
 class FireflyReader:
@@ -35,15 +36,34 @@ class FireflyReader:
             page+=1
             if page>10000: raise ValueError('pagination_limit')
 
+    def recurrences(self):
+        rows=[];page=1
+        while True:
+            data=self.get('recurrences',{'page':page,'limit':100})
+            pagination=data.get('meta',{}).get('pagination',{})
+            if not isinstance(data.get('data'),list) or int(pagination.get('current_page',0))!=page:
+                raise ValueError('invalid_recurrences_response')
+            rows.extend(data['data'])
+            if page>=int(pagination['total_pages']): return rows
+            page+=1
+            if page>10000: raise ValueError('recurrences_pagination_limit')
+
+
 def normalize(group, trans):
     journal=str(trans.get('transaction_journal_id') or '')
     if not journal: raise ValueError('missing_stable_journal_id')
     raw={k:trans.get(k) for k in ('date','description','amount','currency_code','category_name','destination_name','source_id','destination_id','type')}
+    if trans.get('recurrence_id') is not None: raw['recurrence_id']=str(trans['recurrence_id'])
     return dict(journal_id=journal,group_id=str(group['id']),occurred_on=date.fromisoformat(str(trans['date'])[:10]),
         description=trans.get('description') or '',amount=money(abs(__import__('decimal').Decimal(str(trans['amount'])))),
         currency=trans.get('currency_code') or 'UNKNOWN',financial_category=trans.get('category_name'),merchant=trans.get('destination_name'),
         source_id=str(trans.get('source_id') or ''),destination_id=str(trans.get('destination_id') or ''),movement_type=trans.get('type') or '',
         fingerprint=hashlib.sha256(json.dumps(raw,sort_keys=True).encode()).hexdigest(),raw=raw)
+
+def classification_paused(cur):
+    cur.execute("SELECT value FROM n2_state WHERE key='interpretation_mode'")
+    row=cur.fetchone()
+    return row is not None and row['value']=='paused'
 
 def save_transaction(cur,instance,tx,units):
     cur.execute('SELECT * FROM n2_transactions WHERE source_instance=%s AND journal_id=%s FOR UPDATE',(instance,tx['journal_id']))
@@ -51,6 +71,8 @@ def save_transaction(cur,instance,tx,units):
     if old and old['fingerprint']==tx['fingerprint'] and not old['deleted']: return old['id']
     cur.execute('SELECT * FROM n2_rules WHERE signature=%s',(signature(tx),)); rule=cur.fetchone()
     result=propose(tx,units,rule)
+    if classification_paused(cur) and eligible(tx):
+        result={'status':'pending','confidence':0,'reason':'Pendiente de interpretar tras el reinicio','allocations':[]}
     if old and old['status'] in ('confirmed','review'):
         result.update(status='review' if eligible(tx) else 'excluded',confidence=0,reason='El original cambió; revisar imputaciones conservadas')
     values=[instance]+[tx[k] for k in ('journal_id','group_id','occurred_on','description','amount','currency','financial_category','merchant','source_id','destination_id','movement_type','fingerprint')]+[Json(tx['raw']),eligible(tx),result['status'],result['confidence'],result['reason']]
@@ -69,6 +91,7 @@ def save_transaction(cur,instance,tx,units):
 
 def reinterpret_open(cur, units):
     """Refresh hypotheses, never confirmed, excluded or source-review decisions."""
+    if classification_paused(cur): return 0
     cur.execute("SELECT * FROM n2_transactions WHERE status IN ('pending','proposed') AND NOT deleted AND eligible ORDER BY id FOR UPDATE")
     rows=cur.fetchall()
     if not rows: return 0
@@ -109,12 +132,13 @@ def run_sync(reader=None,force_full=False):
             if not cur.fetchone()['acquired']: return {'status':'busy'}
             cur.execute('SELECT key,value FROM n2_state'); state={r['key']:r['value'] for r in cur.fetchall()}
             if state.get('source_instance',instance)!=instance: raise ValueError('source_instance_changed')
-            full=force_full or state.get('full_day')!=str(today) or state.get('history_start')!=str(historical_start)
+            full=force_full or 'monthly_fixed_catalog' not in state or state.get('full_day')!=str(today) or state.get('history_start')!=str(historical_start)
             start=historical_start if full else max(historical_start,today-timedelta(days=7))
             cur.execute("INSERT INTO n2_sync_runs(status) VALUES ('running') RETURNING id"); run_id=cur.fetchone()['id']
         lock.commit()
         try:
             # Obtain every page before any removal or cursor advancement.
+            fixed_items=catalogue(reader.recurrences())
             groups=reader.transactions(start,today)
             txs=[normalize(g,t) for g in groups for t in g['attributes']['transactions']]
             seen={t['journal_id'] for t in txs}
@@ -139,6 +163,8 @@ def run_sync(reader=None,force_full=False):
                 for tid in deleted:
                     cur.execute("UPDATE n2_transactions SET deleted=true,status='review',reason='Original eliminado en Firefly; historial conservado',version=version+1 WHERE id=%s",(tid,))
                     cur.execute("INSERT INTO n2_corrections(transaction_id,action,before_data,after_data) VALUES (%s,'source_deleted','{}','{}')",(tid,))
+                apply_fixed_exclusions(cur,fixed_items)
+                cur.execute("INSERT INTO n2_state VALUES ('monthly_fixed_catalog',%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",(json.dumps(fixed_items),))
                 reinterpreted= reinterpret_open(cur,units)
                 updates={'source_instance':instance,'last_sync':datetime.now(timezone.utc).isoformat(),'history_start':str(historical_start)}
                 if full: updates['full_day']=str(today)
