@@ -177,7 +177,7 @@ def test_monthly_exclusion_reset_pause_and_resume(monkeypatch):
     base='/nivel2/api/transactions?start=2026-01-01&end=2026-01-31'
     assert c.get(base+'&status=interpreted',headers=AUTH).json['total']==0
     assert c.get(base+'&status=excluded',headers=AUTH).json['total']==1
-    assert post(c,'interpretations/propose',{}).status_code==200
+    assert post(c,'interpretations/propose',{'start':'2026-01-01','end':'2026-01-31'}).status_code==200
     assert len(query('SELECT * FROM n2_allocations'))==2
     assert not query('SELECT * FROM n2_allocations WHERE transaction_id=%s',(fixed['id'],))
 
@@ -203,3 +203,24 @@ def test_value_only_proposals_are_visible_without_fabricated_allocations(monkeyp
     u['description']='Raquetas por Peñalara'
     assert post(c,'units',u).status_code==200
     assert query("SELECT description FROM n2_units WHERE id='E01'")[0]['description']==u['description']
+
+def test_scoped_trial_never_interprets_other_months_or_resumes_worker(monkeypatch):
+    november=group(jid='21')
+    november['attributes']['transactions'][0]['date']='2026-11-15'
+    fixed=group(description='ChatGPT',jid='22')
+    fixed['attributes']['transactions'][0]['date']='2026-11-16'
+    from test_fixed import recurrence
+    r=Reader([group(),november,fixed]);r.recurrences=lambda:[recurrence()]
+    run_sync(r,True)
+    c=client(monkeypatch)
+    assert post(c,'interpretations/reset',{'confirmation':'REINICIAR INTERPRETACIONES'}).status_code==200
+    assert post(c,'interpretations/propose',{}).status_code==400
+    assert post(c,'interpretations/propose',{'start':'2026-12-01','end':'2026-11-01'}).status_code==400
+    result=post(c,'interpretations/propose',{'start':'2026-11-01','end':'2026-11-30'})
+    assert result.status_code==200 and result.json['interpretation_paused']
+    run_sync(r,True)
+    rows={t['journal_id']:t for t in query('SELECT * FROM n2_transactions')}
+    assert rows['11']['status']=='pending'
+    assert rows['21']['status']=='proposed'
+    assert rows['22']['status']=='excluded'
+    assert len(query('SELECT * FROM n2_allocations'))==1
