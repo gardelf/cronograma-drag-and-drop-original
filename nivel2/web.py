@@ -131,6 +131,7 @@ def period():
 def transactions():
     start,end=period(); page=max(1,int(request.args.get('page',1))); status=request.args.get('status','all')
     clause=" AND t.status IN ('pending','proposed','review') AND NOT t.deleted" if status=='pending' else ''
+    if status=='interpreted': clause=" AND t.status IN ('proposed','confirmed','review') AND NOT t.deleted AND EXISTS (SELECT 1 FROM n2_allocations a WHERE a.transaction_id=t.id)"
     with connect() as c,c.cursor() as q:
         q.execute('SELECT count(*) AS count FROM n2_transactions t WHERE occurred_on BETWEEN %s AND %s'+clause,(start,end)); count=q.fetchone()['count']
         q.execute('SELECT t.* FROM n2_transactions t WHERE occurred_on BETWEEN %s AND %s'+clause+' ORDER BY occurred_on DESC,id DESC LIMIT 100 OFFSET %s',(start,end,(page-1)*100)); rows=q.fetchall()
