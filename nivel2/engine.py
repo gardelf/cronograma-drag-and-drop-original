@@ -41,10 +41,10 @@ KEYWORDS = [
  ('H01',r'\bleffe\b'),('H02',r'\bmaroma\b'),
 ]
 
-ENGINE_REVISION = '2026-12-01-hypotheses-v1'
+ENGINE_REVISION = '2026-12-01-matrix-trial-v2'
 
 def propose(tx, units, rule=None):
-    if not eligible(tx):
+    if not eligible(tx) or tx.get('eligible') is False or tx.get('fixed_recurrence_id'):
         return {'status':'excluded','confidence':0,'reason':'Ingreso, transferencia o ruta fuera del ámbito personal/patrimonial configurado','allocations':[]}
     ids={u['id']:u for u in units}
     if rule and rule['unit_id'] in ids:
@@ -86,7 +86,7 @@ def propose(tx, units, rule=None):
         add('R01',.78,'Gasto de mantenimiento o gestión vinculado a Pedro Zerolo')
     if has(r'\b(garaje|plaza)\b') and has(r'\b17\b'): add('R04',.78,'Se identifica la plaza de garaje 17')
     if has(r'\b(garaje|plaza)\b') and has(r'\b39\b'): add('R05',.78,'Se identifica la plaza de garaje 39')
-    if has(r'\b(caminar|caminata|senderismo|trekking)\b') and has(r'\b(montana|sierra|campo|cercedilla|navacerrada|cotos)\b'):
+    if has(r'\b(caminar|caminata|senderismo|trekking|camino)\b') and has(r'\b(montana|sierra|campo|cercedilla|navacerrada|cotos|fuenfria)\b'):
         add('E01',.73,'Actividad o consumo asociado explícitamente a una salida a caminar')
     if has(r'\bpadel\b') and has(r'\bestudiante\b'):
         add('E06',.78,'Pádel o consumo asociado en El Estudiante')
@@ -96,7 +96,14 @@ def propose(tx, units, rule=None):
     if has(r'\bcerveceria\b'): add('H01',.55,'Consumo en cervecería; confirma si corresponde a tu actividad de referencia')
     if has(r'\bmaroma\b'): add('H02',.78,'Se menciona Maroma; no acredita compañía ni plato concreto')
 
-    # User-created units have permanent UUIDs, so match their current names.
+    if has(r'\b(receptor spectrum|receptor spektrum|rc madrid|modelismo|carro rc)\b'):
+        add('C01',.72,'Material o comercio especializado relacionado con radiocontrol')
+    if has(r'\b(pedro\s*zerolo|vazquez de mella)\b') and has(r'\b(tornillos|cama|ajuar|sabanas|toallas|limpieza|tendedero|aspiradora|escobilla|escobillas)\b'):
+        add('R01',.76,'Equipamiento o mantenimiento vinculado expresamente a la propiedad')
+    if has(r'\b(caminata|caminar|trekking|senderismo)\b'):
+        add('E01',.63,'Salida a caminar compatible con trekking; confirma el contexto')
+    # Match the user's editable descriptions as evidence, never as instructions.
+
     for uid,u in ids.items():
         name=normalized(u.get('name',uid))
         if u.get('value_code')=='actitudinal':
@@ -112,6 +119,12 @@ def propose(tx, units, rule=None):
             if len(hits)>=2 and len(hits)/max(1,len(words))>=.6:
                 add(uid,.62,'Coincidencia de varios términos con el nombre de tu actividad')
 
+    stop={'para','como','esta','este','desde','despues','antes','actividad','gasto','gastos','unidad','cuando','incluye','puede','tambien','comida','comer','cena','cenar','casa','familia','relacion','mejorar','coste','tiempo'}
+    for uid,u in ids.items():
+        words={w for w in normalized(u.get('description','')).split() if len(w)>3 and w not in stop}
+        hits=words & set(text.split())
+        if len(hits)>=2:
+            add(uid,.70,'Coincide con tu descripción de la matriz: '+', '.join(sorted(hits)[:5]))
     # Do not let a place name override explicit contradictory context.
     if has(r'\b(garaje|parking|aparcamiento)\b|\bplaza\s+(17|33|39)\b'): candidates.pop('R01',None)
     if has(r'\bxanadu\b'): candidates.pop('E08',None)
@@ -121,7 +134,7 @@ def propose(tx, units, rule=None):
         uid,(score,reason)=ranked[0]
         if len(ranked)>1 and score-ranked[1][1][0]<.10:
             names=' / '.join(ids[k].get('name',k) for k,_ in ranked[:3])
-            return {'status':'pending','confidence':score,'reason':'Hipótesis alternativas: '+names+'. No hay base para elegir una o repartir el importe; confirma la actividad.','allocations':[]}
+            return {'status':'proposed','confidence':score,'reason':'Hipótesis alternativas: '+names+'. No hay base para elegir una o repartir el importe; confirma la actividad.','allocations':[]}
         unit=ids[uid]
         if tx.get('currency')=='EUR' and unit.get('standard_cost') is not None and money(tx['amount'])==money(unit['standard_cost']):
             score=min(.90,score+.03)
@@ -136,10 +149,10 @@ def propose(tx, units, rule=None):
         value='Actitudinal'
     elif category in ('casa','coche','tramites') or has(r'\b(para casa|alquiler|ibi|comunidad|garaje|mercadona|carrefour|aldi|gasolina|combustible)\b'):
         value='Responsabilidad'
-    elif has(r'\b(cafe|cafes|cerveza|cervezas|restaurante|helado|cena|desayuno|pulpo|pulperia)\b'):
+    elif has(r'\b(cafe|cafes|cerveza|cervezas|restaurante|helado|cena|desayuno|pulpo|pulperia|comida|pizza|sandwich|cerveceria)\b'):
         value='Hedonismo'
     if value:
-        return {'status':'pending','confidence':.35,'reason':'Hipótesis de valor: '+value+'. La matriz no permite identificar una unidad concreta para este concepto. Selecciona una o añade una actividad; no se presupone lugar, compañía ni finalidad.','allocations':[]}
+        return {'status':'proposed','confidence':.35,'reason':'Hipótesis de valor: '+value+'. La matriz no permite identificar una unidad concreta para este concepto. Selecciona una o añade una actividad; no se presupone lugar, compañía ni finalidad.','allocations':[]}
     return {'status':'pending','confidence':0,'reason':'No encuentro una asociación defendible con tu matriz; indica la finalidad del gasto.','allocations':[]}
 
 def validate_allocations(rows,total,unit_ids):
