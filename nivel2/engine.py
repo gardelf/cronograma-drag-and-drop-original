@@ -98,7 +98,7 @@ def propose(tx, units, rule=None):
 
     # User-created units have permanent UUIDs, so match their current names.
     for uid,u in ids.items():
-        name=normalized(u['name'])
+        name=normalized(u.get('name',uid))
         if u.get('value_code')=='actitudinal':
             if 'familia' in name and 'cris' in name and has(r'\b(cris|cristina)\b') and has(r'\b(familia|padres|mama|madre)\b') and has(r'\b(comida|comer|cena|cenar|desayuno|cerveceria|restaurante|embutidos)\b'):
                 add(uid,.80,'Se menciona a Cris y su familia; podría corresponder al vínculo familiar de tu matriz')
@@ -120,12 +120,12 @@ def propose(tx, units, rule=None):
     if ranked:
         uid,(score,reason)=ranked[0]
         if len(ranked)>1 and score-ranked[1][1][0]<.10:
-            names=' / '.join(ids[k]['name'] for k,_ in ranked[:3])
+            names=' / '.join(ids[k].get('name',k) for k,_ in ranked[:3])
             return {'status':'pending','confidence':score,'reason':'Hipótesis alternativas: '+names+'. No hay base para elegir una o repartir el importe; confirma la actividad.','allocations':[]}
         unit=ids[uid]
         if tx.get('currency')=='EUR' and unit.get('standard_cost') is not None and money(tx['amount'])==money(unit['standard_cost']):
             score=min(.90,score+.03)
-        if len(ranked)>1: reason+='; otra posibilidad: '+ids[ranked[1][0]]['name']
+        if len(ranked)>1: reason+='; otra posibilidad: '+ids[ranked[1][0]].get('name',ranked[1][0])
         return {'status':'proposed','confidence':score,'reason':'Hipótesis: '+reason+'. Requiere tu confirmación.','allocations':[{'unit_id':uid,'amount':str(tx['amount']),'obligation':'desconocido'}]}
 
     # Useful value-level hints without inventing a missing activity or location.
