@@ -120,7 +120,8 @@ def test_delete_unit_keeps_confirmed_history_and_stops_proposals(monkeypatch):
     request['version']=pending['version']
     assert post(c,'transactions/'+str(pending['id'])+'/confirm',request).status_code==400
     r.groups.append(group(jid='13'));run_sync(r,True)
-    assert query("SELECT status FROM n2_transactions WHERE journal_id='13'")[0]['status']=='pending'
+    assert query("SELECT status FROM n2_transactions WHERE journal_id='13'")[0]['status']=='proposed'
+    assert not query("SELECT a.* FROM n2_allocations a JOIN n2_transactions t ON t.id=a.transaction_id WHERE t.journal_id='13'")
     listing=c.get('/nivel2/api/transactions?start=2026-01-01&end=2026-01-31',headers=AUTH).json
     original=next(t for t in listing['items'] if t['journal_id']=='11')
     assert original['allocations'][0]['unit_deleted'] is True
@@ -190,3 +191,15 @@ def test_recurrence_failure_preserves_state_and_reset_requires_catalog(monkeypat
     with pytest.raises(RuntimeError):run_sync(r,True)
     assert query('SELECT * FROM n2_state ORDER BY key')==before
     assert query('SELECT status FROM n2_sync_runs ORDER BY id DESC LIMIT 1')[0]['status']=='error'
+
+def test_value_only_proposals_are_visible_without_fabricated_allocations(monkeypatch):
+    r=Reader([group(description='Partido pádel Vallina')]);run_sync(r,True)
+    c=client(monkeypatch)
+    d=c.get('/nivel2/api/transactions?start=2026-01-01&end=2026-01-31&status=interpreted',headers=AUTH).json
+    assert d['total']==1 and not d['items'][0]['allocations']
+    assert d['items'][0]['status']=='proposed'
+    assert not c.get('/nivel2/api/summary?start=2026-01-01&end=2026-01-31',headers=AUTH).json['items']
+    u=next(u for u in c.get('/nivel2/api/matrix',headers=AUTH).json['units'] if u['id']=='E01')
+    u['description']='Raquetas por Peñalara'
+    assert post(c,'units',u).status_code==200
+    assert query("SELECT description FROM n2_units WHERE id='E01'")[0]['description']==u['description']

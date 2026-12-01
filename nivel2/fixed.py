@@ -28,6 +28,18 @@ def aliases_for(title,description):
         aliases.update(map(key,['Spotify','Spotyfy','Música Spotify']))
     if 'movil' in joined and ('wifi' in joined or 'internet' in joined):
         aliases.update(map(key,['Móvil+internet','Internet movil']))
+    for token,variants in {
+        'dkv':['Seguro médico DKV'],
+        'seguridad social':['Cuota autónomo'],
+        'piso juan dona':['Casa alquiler Juana Doña'],
+        'agua juana dona':['Agua suministro'],
+        'luz juana dona':['Luz'],
+        'climatizacion juana dona':['Climatización'],
+        'todoist':['todoist a traves de apple bill'],
+        'chatgpt':['OPENAI CHATGPT SUBSCR'],
+        'ocu':['OCU ORG'],
+    }.items():
+        if token in joined: aliases.update(map(key,variants))
     return sorted(aliases)
 
 def catalogue(recurrences):
@@ -50,7 +62,11 @@ def catalogue(recurrences):
 def match_fixed(tx, items):
     if not eligible(tx): return None
     recurrence_id=str((tx.get('raw') or {}).get('recurrence_id') or '')
+    if recurrence_id=='0': recurrence_id=''
     description=key(tx.get('description'))
+    # Bank merchant references vary each month; normalize only known subscriptions.
+    description=re.sub(r'^(spotify|spotyfy) p[a-z0-9]+$',r'\1',description)
+    description=re.sub(r'^ocu org \d+$','ocu org',description)
     for item in items:
         if (str(tx['source_id']),str(tx['destination_id']))!=(item['source_id'],item['destination_id']): continue
         if item.get('currency') and item['currency']!=tx.get('currency'): continue
