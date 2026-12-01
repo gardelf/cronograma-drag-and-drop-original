@@ -123,3 +123,27 @@ def test_delete_unit_keeps_confirmed_history_and_stops_proposals(monkeypatch):
     listing=c.get('/nivel2/api/transactions?start=2026-01-01&end=2026-01-31',headers=AUTH).json
     original=next(t for t in listing['items'] if t['journal_id']=='11')
     assert original['allocations'][0]['unit_deleted'] is True
+
+def test_refresh_existing_pending_without_touching_user_decisions(monkeypatch):
+    from nivel2.sync import reinterpret_open
+    r=Reader([group(description='psicólogo Oscar')]);run_sync(r,True)
+    with connect() as db,db.cursor() as q:
+        q.execute("UPDATE n2_transactions SET status='pending',confidence=0,reason='Sin evidencia suficiente'")
+        q.execute('DELETE FROM n2_allocations')
+        q.execute('SELECT * FROM n2_units WHERE deleted_at IS NULL')
+        units=q.fetchall()
+        assert reinterpret_open(q,units)==1
+        assert reinterpret_open(q,units)==0
+    t=query('SELECT * FROM n2_transactions')[0]
+    assert t['status']=='proposed'
+    c=client(monkeypatch)
+    assert post(c,'transactions/'+str(t['id'])+'/confirm',{'version':t['version'],'allocations':[{'unit_id':'R07','amount':'30.00','obligation':'obligado'}]}).status_code==200
+    before=query('SELECT * FROM n2_transactions')[0]
+    run_sync(r,True)
+    assert query('SELECT * FROM n2_transactions')[0]==before
+
+def test_interpreted_tab_omits_unassigned_transactions(monkeypatch):
+    r=Reader([group(description='Compra sin explicación')]);run_sync(r,True)
+    c=client(monkeypatch);base='/nivel2/api/transactions?start=2026-01-01&end=2026-01-31'
+    assert c.get(base+'&status=pending',headers=AUTH).json['total']==1
+    assert c.get(base+'&status=interpreted',headers=AUTH).json['total']==0
