@@ -1,4 +1,5 @@
 import hmac
+import json
 import os
 import uuid
 from datetime import date
@@ -131,6 +132,7 @@ def period():
 def transactions():
     start,end=period(); page=max(1,int(request.args.get('page',1))); status=request.args.get('status','all')
     clause=" AND t.status IN ('pending','proposed','review') AND NOT t.deleted" if status=='pending' else ''
+    if status=='excluded': clause=" AND t.status='excluded' AND NOT t.deleted"
     if status=='interpreted': clause=" AND t.status IN ('proposed','confirmed','review') AND NOT t.deleted AND EXISTS (SELECT 1 FROM n2_allocations a WHERE a.transaction_id=t.id)"
     with connect() as c,c.cursor() as q:
         q.execute('SELECT count(*) AS count FROM n2_transactions t WHERE occurred_on BETWEEN %s AND %s'+clause,(start,end)); count=q.fetchone()['count']
@@ -181,7 +183,54 @@ def summary():
 def sync_status():
     with connect() as c,c.cursor() as q:
         q.execute('SELECT * FROM n2_sync_runs ORDER BY id DESC LIMIT 10'); rows=q.fetchall()
-    return jsonify(runs=rows)
+        q.execute("SELECT key,value FROM n2_state WHERE key IN ('interpretation_mode','monthly_fixed_catalog')")
+        state={r['key']:r['value'] for r in q.fetchall()}
+        q.execute("SELECT count(*) AS count FROM n2_transactions WHERE fixed_recurrence_id IS NOT NULL AND NOT deleted")
+        excluded=q.fetchone()['count']
+    return jsonify(runs=rows,interpretation_paused=state.get('interpretation_mode')=='paused',
+                   monthly_fixed_catalog=json.loads(state.get('monthly_fixed_catalog','[]')),fixed_excluded=excluded)
+
+
+@bp.post('/api/interpretations/reset')
+def reset_interpretations():
+    if request.get_json().get('confirmation')!='REINICIAR INTERPRETACIONES':
+        return jsonify(error='Confirmación de reinicio requerida'),400
+    with connect() as c,c.cursor() as q:
+        q.execute('SELECT pg_advisory_xact_lock(26251103)')
+        q.execute("SELECT value FROM n2_state WHERE key='monthly_fixed_catalog'")
+        if not q.fetchone(): return jsonify(error='Espera a que termine la sincronización de gastos fijos'),409
+        q.execute('SELECT count(*) AS count FROM n2_allocations'); removed=q.fetchone()['count']
+        q.execute('DELETE FROM n2_allocations')
+        q.execute('DELETE FROM n2_rules')
+        # Remove prior transaction interpretations, including confirmed ones, as requested.
+        # Keep matrix-deletion audit records; they are independent of interpretations.
+        q.execute('DELETE FROM n2_corrections WHERE transaction_id IS NOT NULL')
+        q.execute("""UPDATE n2_transactions SET
+          eligible=(NOT deleted AND movement_type='withdrawal' AND
+            ((source_id='1' AND destination_id='2') OR (source_id='6' AND destination_id='7'))
+            AND fixed_recurrence_id IS NULL),
+          confidence=0,version=version+1,updated_at=now()""")
+        q.execute("""UPDATE n2_transactions SET status=CASE WHEN eligible THEN 'pending' ELSE 'excluded' END,
+          reason=CASE WHEN fixed_recurrence_id IS NOT NULL THEN reason
+            WHEN eligible THEN 'Pendiente de interpretar tras el reinicio'
+            ELSE 'No elegible: movimiento eliminado, ingreso, transferencia o cuenta fuera del ámbito' END""")
+        q.execute("INSERT INTO n2_state VALUES ('interpretation_mode','paused') ON CONFLICT(key) DO UPDATE SET value='paused'")
+        q.execute("INSERT INTO n2_corrections(action,before_data,after_data) VALUES ('interpretation_reset','{}',%s)",
+                  (Json({'removed_allocations':removed,'automatic_interpretation':'paused'}),))
+        q.execute('SELECT status,count(*) AS count FROM n2_transactions WHERE NOT deleted GROUP BY status'); counts=q.fetchall()
+    return jsonify(status='reset',removed_allocations=removed,counts=counts,interpretation_paused=True)
+
+@bp.post('/api/interpretations/propose')
+def propose_interpretations():
+    from .sync import reinterpret_open
+    with connect() as c,c.cursor() as q:
+        q.execute('SELECT pg_advisory_xact_lock(26251103)')
+        q.execute("SELECT value FROM n2_state WHERE key='monthly_fixed_catalog'")
+        if not q.fetchone(): return jsonify(error='Sincronización de gastos fijos pendiente'),409
+        q.execute("INSERT INTO n2_state VALUES ('interpretation_mode','automatic') ON CONFLICT(key) DO UPDATE SET value='automatic'")
+        q.execute('SELECT * FROM n2_units WHERE deleted_at IS NULL')
+        changed=reinterpret_open(q,q.fetchall())
+    return jsonify(updated=changed)
 
 def register(app):
     if 'nivel2' in app.blueprints: return
