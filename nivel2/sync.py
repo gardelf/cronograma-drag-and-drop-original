@@ -89,10 +89,12 @@ def save_transaction(cur,instance,tx,units):
     return tid
 
 
-def reinterpret_open(cur, units):
+def reinterpret_open(cur, units, start=None, end=None, explicit=False):
     """Refresh hypotheses, never confirmed, excluded or source-review decisions."""
-    if classification_paused(cur): return 0
-    cur.execute("SELECT * FROM n2_transactions WHERE status IN ('pending','proposed') AND NOT deleted AND eligible ORDER BY id FOR UPDATE")
+    if classification_paused(cur) and not explicit: return 0
+    clause=' AND occurred_on BETWEEN %s AND %s' if start is not None and end is not None else ''
+    if explicit and not clause: raise ValueError('Periodo obligatorio')
+    cur.execute("SELECT * FROM n2_transactions WHERE status IN ('pending','proposed') AND NOT deleted AND eligible"+clause+" ORDER BY id FOR UPDATE",(start,end) if clause else ())
     rows=cur.fetchall()
     if not rows: return 0
     cur.execute('SELECT * FROM n2_rules')
