@@ -86,9 +86,9 @@ def save_unit():
         if old and old['deleted_at'] is not None: return jsonify(error='Esta unidad fue eliminada de la matriz'),409
         if old and old['version']!=data.get('version'): return jsonify(error='La unidad cambió; vuelve a cargarla'),409
         if old and old['value_code']!=data['value_code']: raise ValueError('La categoría de una unidad es permanente; crea otra unidad')
-        q.execute('''INSERT INTO n2_units(id,value_code,name,cost_kind,standard_cost,satisfaction,hours,time_note) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-          ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,cost_kind=EXCLUDED.cost_kind,standard_cost=EXCLUDED.standard_cost,satisfaction=EXCLUDED.satisfaction,hours=EXCLUDED.hours,time_note=EXCLUDED.time_note,version=n2_units.version+1''',
-          (uid,data['value_code'],name,kind,cost,satisfaction,hours,str(data.get('time_note',''))[:2000]))
+        q.execute('''INSERT INTO n2_units(id,value_code,name,cost_kind,standard_cost,satisfaction,hours,time_note,description) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+          ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,cost_kind=EXCLUDED.cost_kind,standard_cost=EXCLUDED.standard_cost,satisfaction=EXCLUDED.satisfaction,hours=EXCLUDED.hours,time_note=EXCLUDED.time_note,description=EXCLUDED.description,version=n2_units.version+1''',
+          (uid,data['value_code'],name,kind,cost,satisfaction,hours,str(data.get('time_note',''))[:2000],str(data.get('description',''))[:4000]))
         q.execute('DELETE FROM n2_components WHERE unit_id=%s',(uid,))
         for x in components: q.execute('INSERT INTO n2_components(unit_id,name,cost) VALUES (%s,%s,%s)',(uid,str(x['name'])[:250],x['cost']))
     return jsonify(id=uid)
@@ -133,7 +133,7 @@ def transactions():
     start,end=period(); page=max(1,int(request.args.get('page',1))); status=request.args.get('status','all')
     clause=" AND t.status IN ('pending','proposed','review') AND NOT t.deleted" if status=='pending' else ''
     if status=='excluded': clause=" AND t.status='excluded' AND NOT t.deleted"
-    if status=='interpreted': clause=" AND t.status IN ('proposed','confirmed','review') AND NOT t.deleted AND EXISTS (SELECT 1 FROM n2_allocations a WHERE a.transaction_id=t.id)"
+    if status=='interpreted': clause=" AND t.status IN ('proposed','confirmed','review') AND NOT t.deleted AND (t.status='proposed' OR EXISTS (SELECT 1 FROM n2_allocations a WHERE a.transaction_id=t.id))"
     with connect() as c,c.cursor() as q:
         q.execute('SELECT count(*) AS count FROM n2_transactions t WHERE occurred_on BETWEEN %s AND %s'+clause,(start,end)); count=q.fetchone()['count']
         q.execute('SELECT t.* FROM n2_transactions t WHERE occurred_on BETWEEN %s AND %s'+clause+' ORDER BY occurred_on DESC,id DESC LIMIT 100 OFFSET %s',(start,end,(page-1)*100)); rows=q.fetchall()
