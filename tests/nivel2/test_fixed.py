@@ -14,7 +14,7 @@ def test_frequency(frequency,skip,expected):
 def test_route_currency_identity_and_historic_descriptions():
     items=catalogue([recurrence()])
     assert match_fixed(tx('ChatGPT septiembre 2026'),items)
-    for field,value in [('source_id','6'),('currency','USD'),('movement_type','deposit'),('raw',{'recurrence_id':'2'})]:
+    for field,value in [('source_id','6'),('currency','USD'),('movement_type','deposit')]:
         t=tx();t[field]=value
         assert match_fixed(t,items) is None
     t=tx('Other title');t['raw']={'recurrence_id':'1'}
@@ -36,3 +36,9 @@ def test_zero_recurrence_id_and_known_historic_fixed_names():
     assert match_fixed(t,catalogue([recurrence('Jazmin limpieza')]))
     for description,title in [('Seguro médico DKV','Dkv seguro salud'),('Spotify P4763B9CA0','Spotyfy'),('OCU.ORG 0032000002407772','Ocu')]:
         assert match_fixed(tx(description),catalogue([recurrence(title)]))
+
+def test_obsolete_monthly_id_matches_but_known_quarterly_does_not():
+    t=tx();t['raw']={'recurrence_id':'2'}
+    assert match_fixed(t,catalogue([recurrence()]))
+    quarterly=recurrence(skip=2);quarterly['id']='2'
+    assert not match_fixed(t,catalogue([recurrence(),quarterly]))
