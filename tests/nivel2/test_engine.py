@@ -76,7 +76,7 @@ def test_current_user_created_attitudinal_units():
 
 def test_missing_unit_gets_value_hint_not_invented_activity():
     r=propose(tx(description='Piso Juana Doña alquiler'),[])
-    assert r['status']=='pending' and not r['allocations']
+    assert r['status']=='proposed' and not r['allocations']
     assert 'Responsabilidad' in r['reason']
 
 def test_generic_tools_remain_low_confidence_and_category_alone_is_not_investment():
@@ -84,3 +84,11 @@ def test_generic_tools_remain_low_confidence_and_category_alone_is_not_investmen
     r=propose(tx(description='ChatGPT'),units)
     assert r['status']=='proposed' and r['confidence']<.5
     assert not propose(tx(description='STARBUCKS COFFEE',financial_category='Inversión'),units)['allocations']
+
+def test_fixed_expenses_never_proposed_and_descriptions_are_used():
+    u=[{'id':'U-example','name':'Mi actividad','description':'Excursión con raquetas por Peñalara','value_code':'experiencial'}]
+    assert propose(tx(description='Raquetas Peñalara'),u)['allocations'][0]['unit_id']=='U-example'
+    assert propose(tx(description='Raquetas Peñalara',eligible=False),u)['status']=='excluded'
+    assert propose(tx(description='Raquetas Peñalara',fixed_recurrence_id='5'),u)['status']=='excluded'
+    r=propose(tx(description='Partido pádel Vallina'),u)
+    assert r['status']=='proposed' and not r['allocations'] and 'Experiencial' in r['reason']
