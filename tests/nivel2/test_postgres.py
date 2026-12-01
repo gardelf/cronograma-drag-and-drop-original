@@ -224,3 +224,11 @@ def test_scoped_trial_never_interprets_other_months_or_resumes_worker(monkeypatc
     assert rows['21']['status']=='proposed'
     assert rows['22']['status']=='excluded'
     assert len(query('SELECT * FROM n2_allocations'))==1
+
+def test_initial_view_uses_last_interpreted_period(monkeypatch):
+    c=client(monkeypatch)
+    assert c.get('/nivel2/api/sync-status',headers=AUTH).json['last_interpretation_period'] is None
+    r=Reader([group()]);run_sync(r,True)
+    assert c.get('/nivel2/api/sync-status',headers=AUTH).json['last_interpretation_period']=={'start':'2026-01-01','end':'2026-01-31'}
+    assert post(c,'interpretations/propose',{'start':'2026-11-01','end':'2026-11-30'}).status_code==200
+    assert c.get('/nivel2/api/sync-status',headers=AUTH).json['last_interpretation_period']=={'start':'2026-11-01','end':'2026-11-30'}
