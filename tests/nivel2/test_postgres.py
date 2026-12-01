@@ -120,7 +120,8 @@ def test_delete_unit_keeps_confirmed_history_and_stops_proposals(monkeypatch):
     request['version']=pending['version']
     assert post(c,'transactions/'+str(pending['id'])+'/confirm',request).status_code==400
     r.groups.append(group(jid='13'));run_sync(r,True)
-    assert query("SELECT status FROM n2_transactions WHERE journal_id='13'")[0]['status']=='pending'
+    assert query("SELECT status FROM n2_transactions WHERE journal_id='13'")[0]['status']=='proposed'
+    assert not query("SELECT a.* FROM n2_allocations a JOIN n2_transactions t ON t.id=a.transaction_id WHERE t.journal_id='13'")
     listing=c.get('/nivel2/api/transactions?start=2026-01-01&end=2026-01-31',headers=AUTH).json
     original=next(t for t in listing['items'] if t['journal_id']=='11')
     assert original['allocations'][0]['unit_deleted'] is True
