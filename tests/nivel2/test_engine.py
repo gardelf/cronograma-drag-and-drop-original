@@ -44,3 +44,43 @@ def test_pagination_and_malformed_response(monkeypatch):
 
 def test_stable_journal_required():
     with pytest.raises(ValueError):normalize({'id':'1'},{'date':'2026-01-01'})
+
+@pytest.mark.parametrize('description,uid',[
+ ('3 servos analógicos Amazon','C01'),
+ ('psicólogo Pedro','R07'),
+ ('Clase padel particular h2o','E07'),
+ ('Cena el estudiante pádel miércoles','E06'),
+ ('Tradeando curso bolsa','R06'),
+ ('Manus IA para desarrollo APP','C02'),
+ ('comida después de caminar por la montaña con Cris','E01'),
+])
+def test_broader_hypotheses(description,uid):
+    result=propose(tx(description=description),[{'id':uid,'name':uid,'value_code':'creativo','standard_cost':None}])
+    assert result['status']=='proposed' and result['allocations'][0]['unit_id']==uid
+    assert 'Hipótesis' in result['reason']
+
+def test_ambiguous_spend_is_not_assigned_to_wrong_place_or_property():
+    units=[{'id':'E08','name':'Baqueira','standard_cost':'500'},{'id':'R05','name':'Plaza 39'},{'id':'R01','name':'Pedro Zerolo'}]
+    for description in ['Esquiar Xanadu','Pedro Zerolo 7 plaza 33','Aparcamiento Pedro Zerolo']:
+        r=propose(tx(description=description),units)
+        assert not r['allocations']
+
+def test_current_user_created_attitudinal_units():
+    units=[{'id':'U-family','name':'Comer con la familia de Cris','value_code':'actitudinal'},
+           {'id':'U-itzel','name':'Mejorar la relación con la familia de JA Itzel','value_code':'actitudinal'},
+           {'id':'H01','name':'Cervecería','value_code':'hedonismo'}]
+    r=propose(tx(description='cervecería con Cris y su mamá'),units)
+    assert r['allocations'][0]['unit_id']=='U-family'
+    assert propose(tx(description='Desayuno Starbucks Itzel invitación'),units)['allocations'][0]['unit_id']=='U-itzel'
+    assert not propose(tx(description='Concierto honky tonk padres Cris'),units)['allocations']
+
+def test_missing_unit_gets_value_hint_not_invented_activity():
+    r=propose(tx(description='Piso Juana Doña alquiler'),[])
+    assert r['status']=='pending' and not r['allocations']
+    assert 'Responsabilidad' in r['reason']
+
+def test_generic_tools_remain_low_confidence_and_category_alone_is_not_investment():
+    units=[{'id':'C02','name':'Aplicación'},{'id':'R06','name':'Cartera'}]
+    r=propose(tx(description='ChatGPT'),units)
+    assert r['status']=='proposed' and r['confidence']<.5
+    assert not propose(tx(description='STARBUCKS COFFEE',financial_category='Inversión'),units)['allocations']

@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import requests
 from psycopg2.extras import Json
 from .db import connect, migrate
-from .engine import eligible, money, propose, signature
+from .engine import eligible, money, propose, signature, ENGINE_REVISION
 
 class FireflyReader:
     def __init__(self):
@@ -66,6 +66,37 @@ def save_transaction(cur,instance,tx,units):
             cur.execute('INSERT INTO n2_allocations(transaction_id,unit_id,amount,obligation) VALUES (%s,%s,%s,%s)',(tid,a['unit_id'],a['amount'],a['obligation']))
     return tid
 
+
+def reinterpret_open(cur, units):
+    """Refresh hypotheses, never confirmed, excluded or source-review decisions."""
+    cur.execute("SELECT * FROM n2_transactions WHERE status IN ('pending','proposed') AND NOT deleted AND eligible ORDER BY id FOR UPDATE")
+    rows=cur.fetchall()
+    if not rows: return 0
+    cur.execute('SELECT * FROM n2_rules')
+    rules={r['signature']:r for r in cur.fetchall()}
+    cur.execute("""SELECT a.* FROM n2_allocations a JOIN n2_transactions t ON t.id=a.transaction_id
+        WHERE t.status IN ('pending','proposed') AND NOT t.deleted AND t.eligible ORDER BY a.unit_id""")
+    allocations={}
+    for a in cur.fetchall():
+        allocations.setdefault(a['transaction_id'],[]).append({'unit_id':a['unit_id'],'amount':str(a['amount']),'obligation':a['obligation']})
+    changed=0
+    for tx in rows:
+        result=propose(tx,units,rules.get(signature(tx)))
+        before={'status':tx['status'],'confidence':str(tx['confidence']),'reason':tx['reason'],'allocations':allocations.get(tx['id'],[])}
+        if (tx['status']==result['status'] and float(tx['confidence'])==round(result['confidence'],3)
+                and tx['reason']==result['reason'] and before['allocations']==result['allocations']):
+            continue
+        cur.execute('UPDATE n2_transactions SET status=%s,confidence=%s,reason=%s,version=version+1,updated_at=now() WHERE id=%s',
+                    (result['status'],result['confidence'],result['reason'],tx['id']))
+        cur.execute('DELETE FROM n2_allocations WHERE transaction_id=%s',(tx['id'],))
+        for a in result['allocations']:
+            cur.execute('INSERT INTO n2_allocations(transaction_id,unit_id,amount,obligation) VALUES (%s,%s,%s,%s)',
+                        (tx['id'],a['unit_id'],a['amount'],a['obligation']))
+        cur.execute('INSERT INTO n2_corrections(transaction_id,action,before_data,after_data) VALUES (%s,%s,%s,%s)',
+                    (tx['id'],'interpretation_update',Json(before),Json({**result,'engine':ENGINE_REVISION})))
+        changed+=1
+    return changed
+
 def run_sync(reader=None,force_full=False):
     reader=reader or FireflyReader()
     instance=reader.base
@@ -108,12 +139,13 @@ def run_sync(reader=None,force_full=False):
                 for tid in deleted:
                     cur.execute("UPDATE n2_transactions SET deleted=true,status='review',reason='Original eliminado en Firefly; historial conservado',version=version+1 WHERE id=%s",(tid,))
                     cur.execute("INSERT INTO n2_corrections(transaction_id,action,before_data,after_data) VALUES (%s,'source_deleted','{}','{}')",(tid,))
+                reinterpreted= reinterpret_open(cur,units)
                 updates={'source_instance':instance,'last_sync':datetime.now(timezone.utc).isoformat(),'history_start':str(historical_start)}
                 if full: updates['full_day']=str(today)
                 for k,v in updates.items(): cur.execute('INSERT INTO n2_state VALUES (%s,%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value',(k,v))
                 cur.execute("UPDATE n2_sync_runs SET status='success',finished_at=now(),scanned=%s WHERE id=%s",(len(txs),run_id))
             lock.commit()
-            return {'status':'success','scanned':len(txs),'full':full}
+            return {'status':'success','scanned':len(txs),'full':full,'reinterpreted':reinterpreted}
         except Exception as exc:
             lock.rollback()
             with lock.cursor() as cur:
