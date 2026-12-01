@@ -44,6 +44,7 @@ def aliases_for(title,description):
 
 def catalogue(recurrences):
     items=[]
+    nonmonthly_ids=[str(r['id']) for r in recurrences if not any(monthly_repetition(rep) for rep in r['attributes'].get('repetitions',[]))]
     for rec in recurrences:
         a=rec['attributes']
         if not a.get('active',False): continue
@@ -56,7 +57,7 @@ def catalogue(recurrences):
             if kind!='withdrawal' or (source,destination) not in {('1','2'),('6','7')}: continue
             items.append({'id':str(rec['id']),'title':a.get('title') or tx.get('description') or '',
                           'source_id':source,'destination_id':destination,'currency':tx.get('currency_code'),
-                          'aliases':aliases_for(a.get('title'),tx.get('description'))})
+                          'nonmonthly_ids':nonmonthly_ids,'aliases':aliases_for(a.get('title'),tx.get('description'))})
     return items
 
 def match_fixed(tx, items):
@@ -67,12 +68,14 @@ def match_fixed(tx, items):
     # Bank merchant references vary each month; normalize only known subscriptions.
     description=re.sub(r'^(spotify|spotyfy) p[a-z0-9]+$',r'\1',description)
     description=re.sub(r'^ocu org \d+$','ocu org',description)
+    if recurrence_id and any(recurrence_id in i.get('nonmonthly_ids',[]) for i in items): return None
     for item in items:
         if (str(tx['source_id']),str(tx['destination_id']))!=(item['source_id'],item['destination_id']): continue
         if item.get('currency') and item['currency']!=tx.get('currency'): continue
         if recurrence_id:
             if recurrence_id==item['id']: return item
-            continue  # Another recurrence (e.g. annual IBI) must not text-match a monthly fee.
+            # An obsolete monthly recurrence ID can still match the exact current concept.
+            if description not in item['aliases']: continue
         for candidate in item['aliases']:
             if description==candidate: return item
             # Never confuse properties / garage numbers or one-off and ordinary fees.
