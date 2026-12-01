@@ -183,11 +183,16 @@ def summary():
 def sync_status():
     with connect() as c,c.cursor() as q:
         q.execute('SELECT * FROM n2_sync_runs ORDER BY id DESC LIMIT 10'); rows=q.fetchall()
-        q.execute("SELECT key,value FROM n2_state WHERE key IN ('interpretation_mode','monthly_fixed_catalog')")
+        q.execute("SELECT key,value FROM n2_state WHERE key IN ('interpretation_mode','monthly_fixed_catalog','last_interpretation_period')")
         state={r['key']:r['value'] for r in q.fetchall()}
         q.execute("SELECT count(*) AS count FROM n2_transactions WHERE fixed_recurrence_id IS NOT NULL AND NOT deleted")
         excluded=q.fetchone()['count']
-    return jsonify(runs=rows,interpretation_paused=state.get('interpretation_mode')=='paused',
+        last_period=json.loads(state.get('last_interpretation_period','null'))
+        if not last_period:
+            q.execute("SELECT date_trunc('month',min(occurred_on))::date AS start,(date_trunc('month',max(occurred_on))+interval '1 month - 1 day')::date AS end FROM n2_transactions WHERE status IN ('proposed','confirmed') AND NOT deleted AND eligible")
+            bounds=q.fetchone()
+            if bounds['start']: last_period={k:v.isoformat() for k,v in bounds.items()}
+    return jsonify(runs=rows,last_interpretation_period=last_period,interpretation_paused=state.get('interpretation_mode')=='paused',
                    monthly_fixed_catalog=json.loads(state.get('monthly_fixed_catalog','[]')),fixed_excluded=excluded)
 
 
@@ -234,6 +239,7 @@ def propose_interpretations():
         q.execute("INSERT INTO n2_state VALUES ('interpretation_mode','paused') ON CONFLICT(key) DO UPDATE SET value='paused'")
         q.execute('SELECT * FROM n2_units WHERE deleted_at IS NULL')
         changed=reinterpret_open(q,q.fetchall(),start,end,explicit=True)
+        q.execute("INSERT INTO n2_state VALUES ('last_interpretation_period',%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",(json.dumps({'start':start.isoformat(),'end':end.isoformat()}),))
     return jsonify(updated=changed,start=start.isoformat(),end=end.isoformat(),interpretation_paused=True)
 
 def register(app):
