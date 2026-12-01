@@ -21,6 +21,7 @@ def group(amount='30.00',description='Comida Maroma',kind='withdrawal',jid='11')
 class Reader:
     base='https://firefly.example.test'
     def __init__(self,groups):self.groups=groups
+    def recurrences(self):return []
     def transactions(self,*args):return self.groups
     def get(self,*args,**kw):return {'data':self.groups[0]} if self.groups else None
 
@@ -147,3 +148,45 @@ def test_interpreted_tab_omits_unassigned_transactions(monkeypatch):
     c=client(monkeypatch);base='/nivel2/api/transactions?start=2026-01-01&end=2026-01-31'
     assert c.get(base+'&status=pending',headers=AUTH).json['total']==1
     assert c.get(base+'&status=interpreted',headers=AUTH).json['total']==0
+
+def test_monthly_exclusion_reset_pause_and_resume(monkeypatch):
+    from test_fixed import recurrence
+    r=Reader([group(description='ChatGPT'),group(jid='12')])
+    r.recurrences=lambda:[recurrence()]
+    run_sync(r,True)
+    fixed=query("SELECT * FROM n2_transactions WHERE journal_id='11'")[0]
+    assert not fixed['eligible'] and fixed['status']=='excluded'
+    assert fixed['fixed_recurrence_id']=='1'
+    c=client(monkeypatch)
+    t=query("SELECT * FROM n2_transactions WHERE journal_id='12'")[0]
+    assert post(c,'transactions/'+str(t['id'])+'/confirm',{'version':t['version'],'allocations':[{'unit_id':'H02','amount':'30','obligation':'discrecional'}]}).status_code==200
+    assert query('SELECT * FROM n2_rules')
+    matrix=c.get('/nivel2/api/matrix',headers=AUTH).json
+    assert post(c,'interpretations/reset',{}).status_code==400
+    result=post(c,'interpretations/reset',{'confirmation':'REINICIAR INTERPRETACIONES'})
+    assert result.status_code==200 and result.json['interpretation_paused']
+    assert not query('SELECT * FROM n2_allocations')
+    assert not query('SELECT * FROM n2_rules')
+    assert not query('SELECT * FROM n2_corrections WHERE transaction_id IS NOT NULL')
+    r.groups.append(group(jid='13'))
+    run_sync(r,True)
+    assert not query('SELECT * FROM n2_allocations')
+    assert query("SELECT status FROM n2_transactions WHERE journal_id='12'")[0]['status']=='pending'
+    assert c.get('/nivel2/api/matrix',headers=AUTH).json==matrix
+    base='/nivel2/api/transactions?start=2026-01-01&end=2026-01-31'
+    assert c.get(base+'&status=interpreted',headers=AUTH).json['total']==0
+    assert c.get(base+'&status=excluded',headers=AUTH).json['total']==1
+    assert post(c,'interpretations/propose',{}).status_code==200
+    assert len(query('SELECT * FROM n2_allocations'))==2
+    assert not query('SELECT * FROM n2_allocations WHERE transaction_id=%s',(fixed['id'],))
+
+def test_recurrence_failure_preserves_state_and_reset_requires_catalog(monkeypatch):
+    c=client(monkeypatch)
+    assert post(c,'interpretations/reset',{'confirmation':'REINICIAR INTERPRETACIONES'}).status_code==409
+    r=Reader([group()]);run_sync(r,True)
+    before=query('SELECT * FROM n2_state ORDER BY key')
+    def fail():raise RuntimeError('recurrences failed')
+    r.recurrences=fail
+    with pytest.raises(RuntimeError):run_sync(r,True)
+    assert query('SELECT * FROM n2_state ORDER BY key')==before
+    assert query('SELECT status FROM n2_sync_runs ORDER BY id DESC LIMIT 1')[0]['status']=='error'
