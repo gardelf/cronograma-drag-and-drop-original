@@ -30,3 +30,9 @@ def test_no_property_number_or_extraordinary_fee_confusion():
     assert match_fixed(tx('Playa Samil 4 comunidad derrama'),items) is None
     assert match_fixed(tx('Playa Samil 4 comunidad septiembre 2026'),items)
     assert match_fixed(tx('Jozmin Limpieza casa'),catalogue([recurrence('Limpieza casa Jazmin')]))
+
+def test_zero_recurrence_id_and_known_historic_fixed_names():
+    t=tx('Jozmin Limpieza casa');t['raw']={'recurrence_id':'0'}
+    assert match_fixed(t,catalogue([recurrence('Jazmin limpieza')]))
+    for description,title in [('Seguro médico DKV','Dkv seguro salud'),('Spotify P4763B9CA0','Spotyfy'),('OCU.ORG 0032000002407772','Ocu')]:
+        assert match_fixed(tx(description),catalogue([recurrence(title)]))
