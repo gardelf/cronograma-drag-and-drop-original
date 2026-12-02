@@ -14,6 +14,10 @@ def clean(monkeypatch):
     with connect() as c,c.cursor() as q:
         q.execute('DROP SCHEMA public CASCADE; CREATE SCHEMA public')
     migrate()
+    from nivel2.engine import propose
+    def fake_ai(rows,units):
+        return [dict(propose(t,units),id=t['id']) for t in rows],{'model':'test-mock'}
+    monkeypatch.setattr('nivel2.ai_batch.classify',fake_ai)
 
 def group(amount='30.00',description='Comida Maroma',kind='withdrawal',jid='11'):
     return {'id':'1','attributes':{'transactions':[{'transaction_journal_id':jid,'date':'2026-01-15T12:00:00+01:00','description':description,'amount':amount,'currency_code':'EUR','category_name':'Ocio','destination_name':'Cash','source_id':'1','destination_id':'2','type':kind}]}}
@@ -148,7 +152,7 @@ def test_interpreted_tab_omits_unassigned_transactions(monkeypatch):
     r=Reader([group(description='Compra sin explicación')]);run_sync(r,True)
     c=client(monkeypatch);base='/nivel2/api/transactions?start=2026-01-01&end=2026-01-31'
     assert c.get(base+'&status=pending',headers=AUTH).json['total']==1
-    assert c.get(base+'&status=interpreted',headers=AUTH).json['total']==0
+    assert c.get(base+'&status=interpreted',headers=AUTH).json['total']==1
 
 def test_monthly_exclusion_reset_pause_and_resume(monkeypatch):
     from test_fixed import recurrence
@@ -175,7 +179,7 @@ def test_monthly_exclusion_reset_pause_and_resume(monkeypatch):
     assert query("SELECT status FROM n2_transactions WHERE journal_id='12'")[0]['status']=='pending'
     assert c.get('/nivel2/api/matrix',headers=AUTH).json==matrix
     base='/nivel2/api/transactions?start=2026-01-01&end=2026-01-31'
-    assert c.get(base+'&status=interpreted',headers=AUTH).json['total']==0
+    assert c.get(base+'&status=interpreted',headers=AUTH).json['total']==2
     assert c.get(base+'&status=excluded',headers=AUTH).json['total']==1
     assert post(c,'interpretations/propose',{'start':'2026-01-01','end':'2026-01-31'}).status_code==200
     assert len(query('SELECT * FROM n2_allocations'))==2
@@ -232,3 +236,35 @@ def test_initial_view_uses_last_interpreted_period(monkeypatch):
     assert c.get('/nivel2/api/sync-status',headers=AUTH).json['last_interpretation_period']=={'start':'2026-01-01','end':'2026-01-31'}
     assert post(c,'interpretations/propose',{'start':'2026-11-01','end':'2026-11-30'}).status_code==200
     assert c.get('/nivel2/api/sync-status',headers=AUTH).json['last_interpretation_period']=={'start':'2026-11-01','end':'2026-11-30'}
+
+def test_ai_batch_preserves_proposals_on_failure_and_orders_unassigned_last(monkeypatch):
+    from nivel2.ai_batch import run_batch
+    r=Reader([group(description='Compra sin explicación',jid='22'),group(jid='21')]);run_sync(r,True)
+    c=client(monkeypatch)
+    d=c.get('/nivel2/api/transactions?start=2026-01-01&end=2026-01-31&status=interpreted',headers=AUTH).json
+    assert [t['status'] for t in d['items']]==['proposed','pending']
+    before=query('SELECT * FROM n2_allocations ORDER BY id')
+    def fail(*a):raise ValueError('AI unavailable')
+    monkeypatch.setattr('nivel2.ai_batch.classify',fail)
+    assert post(c,'interpretations/propose',{'start':'2026-01-01','end':'2026-01-31'}).status_code==400
+    assert before==query('SELECT * FROM n2_allocations ORDER BY id')
+
+def test_ai_batches_reject_concurrent_matrix_change(monkeypatch):
+    r=Reader([group()]);run_sync(r,True);c=client(monkeypatch)
+    before=query('SELECT * FROM n2_allocations')
+    def edit_while_calling(rows,units):
+        query("UPDATE n2_units SET version=version+1 WHERE id='H02' RETURNING id")
+        return [],{}
+    monkeypatch.setattr('nivel2.ai_batch.classify',edit_while_calling)
+    assert post(c,'interpretations/propose',{'start':'2026-01-01','end':'2026-01-31'}).status_code==400
+    assert before==query('SELECT * FROM n2_allocations')
+
+def test_reset_period_preserves_other_months_and_matrix(monkeypatch):
+    november=group(jid='21');november['attributes']['transactions'][0]['date']='2026-11-15'
+    r=Reader([group(),november]);run_sync(r,True);c=client(monkeypatch)
+    before=query("SELECT * FROM n2_allocations WHERE transaction_id=(SELECT id FROM n2_transactions WHERE journal_id='11')")
+    matrix=c.get('/nivel2/api/matrix',headers=AUTH).json
+    assert post(c,'interpretations/reset-period',{'confirmation':'REINICIAR INTERPRETACIONES','start':'2026-11-01','end':'2026-11-30'}).status_code==200
+    assert query("SELECT status FROM n2_transactions WHERE journal_id='21'")[0]['status']=='pending'
+    assert before==query("SELECT * FROM n2_allocations WHERE transaction_id=(SELECT id FROM n2_transactions WHERE journal_id='11')")
+    assert matrix==c.get('/nivel2/api/matrix',headers=AUTH).json

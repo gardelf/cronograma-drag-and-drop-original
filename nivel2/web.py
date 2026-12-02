@@ -133,10 +133,11 @@ def transactions():
     start,end=period(); page=max(1,int(request.args.get('page',1))); status=request.args.get('status','all')
     clause=" AND t.status IN ('pending','proposed','review') AND NOT t.deleted" if status=='pending' else ''
     if status=='excluded': clause=" AND t.status='excluded' AND NOT t.deleted"
-    if status=='interpreted': clause=" AND t.status IN ('proposed','confirmed','review') AND NOT t.deleted AND (t.status='proposed' OR EXISTS (SELECT 1 FROM n2_allocations a WHERE a.transaction_id=t.id))"
+    if status=='interpreted': clause=" AND t.status IN ('pending','proposed','confirmed','review') AND NOT t.deleted AND t.eligible"
+    ordering="CASE WHEN t.status IN ('proposed','confirmed') OR EXISTS (SELECT 1 FROM n2_allocations a WHERE a.transaction_id=t.id) THEN 0 ELSE 1 END," if status=='interpreted' else ''
     with connect() as c,c.cursor() as q:
         q.execute('SELECT count(*) AS count FROM n2_transactions t WHERE occurred_on BETWEEN %s AND %s'+clause,(start,end)); count=q.fetchone()['count']
-        q.execute('SELECT t.* FROM n2_transactions t WHERE occurred_on BETWEEN %s AND %s'+clause+' ORDER BY occurred_on DESC,id DESC LIMIT 100 OFFSET %s',(start,end,(page-1)*100)); rows=q.fetchall()
+        q.execute('SELECT t.* FROM n2_transactions t WHERE occurred_on BETWEEN %s AND %s'+clause+' ORDER BY '+ordering+'occurred_on DESC,id DESC LIMIT 100 OFFSET %s',(start,end,(page-1)*100)); rows=q.fetchall()
         for t in rows:
             t.pop('raw');t['occurred_on']=t['occurred_on'].isoformat()
             q.execute('SELECT a.*,u.name,u.value_code,(u.deleted_at IS NOT NULL) AS unit_deleted FROM n2_allocations a JOIN n2_units u ON u.id=a.unit_id WHERE transaction_id=%s',(t['id'],));t['allocations']=q.fetchall()
@@ -227,20 +228,37 @@ def reset_interpretations():
 
 @bp.post('/api/interpretations/propose')
 def propose_interpretations():
-    from .sync import reinterpret_open
+    from .ai_batch import run_batch
     data=request.get_json()
     if not data.get('start') or not data.get('end'): raise ValueError('Selecciona el periodo a interpretar')
     start=date.fromisoformat(data['start']);end=date.fromisoformat(data['end'])
     if end<start: raise ValueError('Periodo inválido')
-    with connect() as c,c.cursor() as q:
+    after=int(data.get('after',0))
+    if after<0: raise ValueError('Cursor inválido')
+    return jsonify(run_batch(start,end,after))
+
+
+@bp.post('/api/interpretations/reset-period')
+def reset_period():
+    data=request.get_json()
+    if data.get('confirmation')!='REINICIAR INTERPRETACIONES': raise ValueError('Confirmación de reinicio requerida')
+    start=date.fromisoformat(data['start']);end=date.fromisoformat(data['end'])
+    if end<start: raise ValueError('Periodo inválido')
+    with connect() as db,db.cursor() as q:
         q.execute('SELECT pg_advisory_xact_lock(26251103)')
         q.execute("SELECT value FROM n2_state WHERE key='monthly_fixed_catalog'")
-        if not q.fetchone(): return jsonify(error='Sincronización de gastos fijos pendiente'),409
+        if not q.fetchone(): raise ValueError('Sincronización de gastos fijos pendiente')
+        q.execute('SELECT * FROM n2_transactions WHERE occurred_on BETWEEN %s AND %s FOR UPDATE',(start,end))
+        rows=q.fetchall();ids=[t['id'] for t in rows]
+        q.execute('DELETE FROM n2_allocations WHERE transaction_id=ANY(%s)',(ids,))
+        q.execute('DELETE FROM n2_corrections WHERE transaction_id=ANY(%s)',(ids,))
+        q.execute('DELETE FROM n2_rules WHERE signature=ANY(%s)',([signature(t) for t in rows],))
+        q.execute("""UPDATE n2_transactions SET status=CASE WHEN eligible AND NOT deleted AND fixed_recurrence_id IS NULL THEN 'pending' ELSE 'excluded' END,
+            confidence=0,reason=CASE WHEN eligible AND NOT deleted AND fixed_recurrence_id IS NULL THEN 'Pendiente de interpretar con IA tras el reinicio' ELSE reason END,
+            version=version+1,updated_at=now() WHERE id=ANY(%s)""",(ids,))
         q.execute("INSERT INTO n2_state VALUES ('interpretation_mode','paused') ON CONFLICT(key) DO UPDATE SET value='paused'")
-        q.execute('SELECT * FROM n2_units WHERE deleted_at IS NULL')
-        changed=reinterpret_open(q,q.fetchall(),start,end,explicit=True)
-        q.execute("INSERT INTO n2_state VALUES ('last_interpretation_period',%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",(json.dumps({'start':start.isoformat(),'end':end.isoformat()}),))
-    return jsonify(updated=changed,start=start.isoformat(),end=end.isoformat(),interpretation_paused=True)
+        q.execute("INSERT INTO n2_state VALUES ('last_interpretation_period',%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",(json.dumps({'start':str(start),'end':str(end)}),))
+    return jsonify(status='reset',start=str(start),end=str(end),movements=len(ids),interpretation_paused=True)
 
 def register(app):
     if 'nivel2' in app.blueprints: return
