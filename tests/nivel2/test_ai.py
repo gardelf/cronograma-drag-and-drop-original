@@ -19,7 +19,9 @@ def test_real_api_contract_and_matrix_context(monkeypatch):
     monkeypatch.setenv('OPENAI_API_KEY','test-only')
     def post(url,**kwargs):
         assert url=='https://api.openai.com/v1/responses'
-        p=kwargs['json'];assert p['reasoning']['effort']=='medium' and p['store'] is False
+        p=kwargs['json'];assert p['tools'][0]['type']=='web_search'
+        assert p['include']==['web_search_call.action.sources']
+        assert p['reasoning']['effort']=='medium' and p['store'] is False
         data=json.loads(p['input'][1]['content'])
         assert 'Raúl y Simone' in data['matrix'][0]['description']
         assert 'source_id' not in data['expenses'][0] and 'raw' not in data['expenses'][0]
@@ -45,3 +47,21 @@ def test_excluded_not_sent_and_errors_do_not_fall_back(monkeypatch):
     r=response(item());r.status_code=401
     monkeypatch.setattr('nivel2.ai.requests.post',lambda *a,**k:r)
     with pytest.raises(ValueError,match='HTTP 401'):classify([tx()],units())
+
+def test_only_consulted_safe_sources_are_accepted():
+    from nivel2.ai import validate_sources
+    url='https://clinic.example/about'
+    assert validate_sources([{'url':url,'title':'Clínica oficial'}],{url})[0]['url']==url
+    for bad in ['https://invented.example','javascript:alert(1)','https://user:password@clinic.example']:
+        with pytest.raises(ValueError):validate_sources([{'url':bad,'title':'x'}],{url,bad} if not bad.startswith('https://invented') else {url})
+
+def test_web_evidence_is_preserved_in_proposal(monkeypatch):
+    monkeypatch.setenv('OPENAI_API_KEY','test-only')
+    url='https://club.example/about'
+    r=response({**item(),'sources':[{'url':url,'title':'Club oficial'}]})
+    data=r.json();data['output'].insert(0,{'type':'web_search_call','action':{'sources':[{'url':url}]}})
+    r.json=lambda:data
+    monkeypatch.setattr('nivel2.ai.requests.post',lambda *a,**k:r)
+    proposals,meta=classify([tx()],units())
+    assert proposals[0]['sources']==[{'url':url,'title':'Club oficial'}]
+    assert meta['web_search_calls']==1
