@@ -141,6 +141,8 @@ def transactions():
         for t in rows:
             t.pop('raw');t['occurred_on']=t['occurred_on'].isoformat()
             q.execute('SELECT a.*,u.name,u.value_code,(u.deleted_at IS NOT NULL) AS unit_deleted FROM n2_allocations a JOIN n2_units u ON u.id=a.unit_id WHERE transaction_id=%s',(t['id'],));t['allocations']=q.fetchall()
+            q.execute("SELECT after_data->'sources' AS sources FROM n2_corrections WHERE transaction_id=%s AND action='ai_interpretation' ORDER BY id DESC LIMIT 1",(t['id'],))
+            evidence=q.fetchone();t['sources']=(evidence['sources'] or []) if evidence else []
     return jsonify(items=rows,total=count,page=page)
 
 @bp.post('/api/transactions/<int:tid>/confirm')
